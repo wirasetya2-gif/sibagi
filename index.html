@@ -2116,10 +2116,10 @@
     DIREKSI: [['dasbor', 'Ringkasan'], ['plot', 'Plot supir'], ['ceklis', 'Ceklis'], ['rekap', 'Rekap'], ['lainnya', 'Lainnya']],
     PEMILIK: [['garasi', 'Garasi'], ['uang', 'Uang'], ['rawat', 'Perawatan'], ['lainnya', 'Lainnya']]
   };
-  var VIEW_PEMILIK = ['garasi', 'uang', 'rawat', 'rawatForm', 'trukForm', 'lainnya', 'gantiPin'];
+  var VIEW_PEMILIK = ['garasi', 'uang', 'rawat', 'rawatForm', 'trukForm', 'lainnya', 'gantiPin', 'telegram'];
   /** Menu bawah yang menyala untuk halaman yang tidak ada di menu bawah. */
   function indukView(v) {
-    if (S.peran === 'PEMILIK') return { rawatForm: 'rawat', trukForm: 'garasi', gantiPin: 'lainnya' }[v];
+    if (S.peran === 'PEMILIK') return { rawatForm: 'rawat', trukForm: 'garasi', gantiPin: 'lainnya', telegram: 'lainnya' }[v];
     if (v === 'imporRit') return S.peran === 'TAGIHAN' ? 'impor' : 'lainnya';
     if (v === 'pajakForm' && S.peran === 'TAGIHAN') return 'lainnya';
     if (['armada', 'garasi', 'uang', 'rawat', 'rawatForm', 'trukForm'].indexOf(v) >= 0) return 'lainnya';
@@ -3904,12 +3904,62 @@
 
   // ---------- uang pemilik: lacak uang per tagihan, transfer masuk, kasbon
   var LANGKAH_UANG = ['Tagihan', 'Pabrik bayar', 'Slip', 'Disetujui', 'Ditransfer'];
+
+  // v1.9 uang masuk yang dicatat bot Telegram + tarikan sejak Januari 2026 yang belum ada uang masuknya
+  var bukaBelum = {};
+  function labelTerima(x) {
+    if (x.status === 'CEK') return ['Perlu dicek', 'amber'];
+    if (x.cocok === 'COCOK') return ['Pas', 'green'];
+    if (x.selisih != null && Math.abs(x.selisih) > 10) return [(x.selisih > 0 ? 'Lebih ' : 'Kurang ') + rpRingkas(Math.abs(x.selisih)), 'blue'];
+    return ['Dicek', 'blue'];
+  }
+  function kartuUangMasuk(g) {
+    var um = g.uangMasuk || { terima: [], belum: { n: 0, a: 0, b: 0, tanpaHak: 0, daftar: [] } }, tg = g.telegram || {}, h = '';
+    if (S.peran === 'PEMILIK' && tg.bot && !tg.tersambung) {
+      h += '<div class="note info" data-a="bukaTelegram" id="ajakTelegram" style="cursor:pointer"><b>Catat uang masuk tanpa mengetik.</b> ' +
+        'Sambungkan bot Telegram, lalu teruskan bukti transfer ke bot. Ketuk di sini.</div>';
+    }
+    h += '<div class="card" id="kartuTerima"><h2>Uang masuk</h2><div class="small muted" style="margin:-4px 0 6px">Dari bukti transfer yang diteruskan ke bot Telegram.</div>' +
+      (um.terima.length ? um.terima.map(function (x) {
+        var l = labelTerima(x);
+        return '<div class="item"><div class="r1"><b>' + tglIndo(x.tanggal) + '</b><b>' + rp(x.nominal) + '</b></div><div class="r2"><span class="small muted">' +
+          esc(x.untuk.length ? x.untuk.join(', ') : 'belum dipasangkan ke tarikan') + (x.catatan ? ' · "' + esc(x.catatan) + '"' : '') +
+          '</span><span class="bdg ' + l[1] + '">' + esc(l[0]) + '</span></div>' +
+          (x.status === 'CEK' ? '<div class="d">Menunggu konfirmasi di Telegram.</div>' : '') +
+          (x.foto ? '<a class="small" href="' + esc(x.foto) + '" target="_blank" rel="noopener">Lihat bukti</a>' : '') + '</div>';
+      }).join('') : '<div class="muted small">Belum ada.' + (S.peran === 'PEMILIK' ? ' Sambungkan bot Telegram di menu Lainnya, lalu teruskan bukti transfer ke bot.' : '') + '</div>') + '</div>';
+    var b = um.belum;
+    h += '<div class="card" id="kartuBelumMasuk"><h2>Tarikan belum ada uang masuknya</h2>';
+    if (!b.n) {
+      h += '<div class="muted small">Semua tarikan sejak Januari 2026 sudah ada uang masuknya.</div>';
+    } else {
+      h += '<div class="baris"><span>' + b.n + ' tarikan sejak Jan 2026</span><span class="n">' + rp(b.a) + '</span></div>' +
+        '<div class="small muted" style="margin-bottom:4px">Sebelum potong BHS &amp; kas RPS. Setelah dipotong ' + rp(b.b) + '.' +
+        (b.tanpaHak ? ' ' + b.tanpaHak + ' tarikan belum bisa dihitung karena komisi pabriknya kosong.' : '') + '</div>';
+      var per = {};
+      b.daftar.forEach(function (x) { (per[x.bulan] = per[x.bulan] || []).push(x); });
+      Object.keys(per).sort().forEach(function (k) {
+        var isi = per[k], tot = isi.reduce(function (n, x) { return n + (Number(x.a) || 0); }, 0), buka = !!bukaBelum[k];
+        h += '<div class="menu-item" data-a="bukaBelum" data-v="' + k + '" id="belum-' + k + '"><span>' + namaBulan(k) +
+          '<span class="small muted" style="display:block;font-weight:600">' + isi.length + ' tarikan</span></span><span>' + rp(tot) +
+          ' <span class="chev">' + (buka ? '⌄' : '›') + '</span></span></div>';
+        if (buka) {
+          h += isi.map(function (x) {
+            return '<div class="baris"><span>' + esc(x.nama) + ' <span class="small muted">' + x.rit + ' rit' + (x.perkiraan ? ' · perkiraan' : '') + '</span></span><span class="n">' +
+              (x.a === null ? '<span class="small muted">komisi kosong</span>' : (x.jenis === 'SLUDGE' ? 'fee ' : '') + rp(x.a)) + '</span></div>';
+          }).join('');
+        }
+      });
+    }
+    return h + '</div>';
+  }
   VIEWS.uang = function () {
     var g = dataG(), r = g.ringkas, h = kepala('Uang ' + g.pemilik.nama, S.peran === 'PEMILIK' ? null : 'garasi');
     h += '<div class="tile-grid">' + tile('Belum ditransfer', rpRingkas(r.menunggu), r.nMenunggu ? r.nMenunggu + ' slip sedang diproses' : 'Tidak ada', r.menunggu ? 'kuning' : 'hijau', 'tileMenunggu') +
       tile('Transfer bulan ini', rpRingkas(r.transferBulanIni), '', '', 'tileTfBulan') +
       tile('Kasbon belum dipotong', rpRingkas(r.kasbon), r.kasbon ? 'akan dipotong dari slip berikutnya' : 'Tidak ada', r.kasbon ? 'merah' : '', 'tileKasbon') +
       tile('Tambahan menunggu', rpRingkas(r.tambahan), '', '') + '</div>';
+    h += kartuUangMasuk(g);
     var ikonLangkah = ['<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/>', '<path d="M3 21h18M5 21V9l7-5 7 5v12"/><path d="M10 21v-6h4v6"/>',
       '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>', '<path d="M5 12.5l4.5 4.5L19 7"/>', '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/>'];
     h += '<div class="card" id="kartuLacak"><h2>Lacak uang</h2><div class="small muted" style="margin:-4px 0 6px">Posisi uang tiap tagihan, dari tagihan sampai ditransfer ke rekening.</div>' +
@@ -4082,6 +4132,8 @@
     var g = S.garasi, h = kepala('Lainnya');
     h += '<div class="card">' + (g.truk.length ? '<div class="menu-item" data-a="trukSaya" id="menu-truk"><span>Data truk saya<span class="small muted" style="display:block;font-weight:600">' +
       'supir, warna, tanggal STNK / KIR, odometer</span></span><span class="chev">›</span></div>' : '') +
+      '<div class="menu-item" data-a="bukaTelegram" id="menu-telegram"><span>Bot Telegram<span class="small muted" style="display:block;font-weight:600">' +
+      (g.telegram && g.telegram.tersambung ? 'tersambung · teruskan bukti transfer ke bot' : 'catat uang masuk dari bukti transfer') + '</span></span><span class="chev">›</span></div>' +
       '<div class="menu-item" data-a="nav" data-v="gantiPin" id="menu-gantiPin"><span>Ganti PIN saya</span><span class="chev">›</span></div>' +
       (S.akun.kelola ? '<div class="menu-item" data-a="gantiMode" data-v="" id="menu-gantiMode"><span>Buka menu manajemen<span class="small muted" style="display:block;font-weight:600">' +
         'sebagai ' + esc(S.akun.tampil) + ', PIN sama</span></span><span class="chev">›</span></div>' : '') +
@@ -4093,6 +4145,31 @@
     h += '<button class="btn danger" data-a="keluar" id="btnKeluar">Keluar</button>';
     return h;
   }
+
+  // ---------- v1.9 bot Telegram (pemilik): link sambung, cara pakai, putuskan
+  var TG = null;
+  VIEWS.telegram = function () {
+    var h = kepala('Bot Telegram', 'lainnya'), t = TG;
+    if (!t) return h + '<div class="card kosong">Menyiapkan link…</div>';
+    if (t.galat) return h + '<div class="card"><div class="note bad" style="margin:0">' + esc(t.galat) + '</div></div>';
+    if (!t.bot) {
+      return h + '<div class="card small">' + (S.latihan ? 'Di mode latihan bot Telegram tidak ada. Di aplikasi asli, halaman ini memberi link untuk menyambungkan Telegram.' :
+        'Bot Telegram belum dipasang. Minta A Wira memasangnya dari Google Sheet SIBAGI (menu SIBAGI → Pasang bot Telegram).') + '</div>';
+    }
+    h += '<div class="card"><div class="row"><h2 style="margin:0">@' + esc(t.bot) + '</h2><span class="bdg ' + (t.tersambung ? 'green">Tersambung' : 'gray">Belum tersambung') +
+      '</span></div><div class="small muted" style="margin:6px 0 12px">Bukti transfer yang diteruskan ke bot ini dibaca otomatis, dicocokkan ke hitungan tarikan truk, ' +
+      'lalu muncul di menu Uang.</div><a class="btn" id="btnBukaTg" href="' + esc(t.link) + '" target="_blank" rel="noopener">' +
+      (t.tersambung ? 'Buka bot / sambungkan ulang' : 'Buka Telegram &amp; sambungkan') + '</a><div class="small muted" style="margin-top:8px">Di Telegram ketuk <b>Mulai</b> (Start). ' +
+      'Link berlaku 30 menit.</div></div>';
+    h += '<div class="card"><h2>Cara pakai</h2><ol style="margin:0;padding-left:20px;line-height:1.55">' +
+      '<li>Dapat bukti transfer di WhatsApp? Tahan gambarnya → <b>Teruskan</b> atau <b>Bagikan</b> → Telegram → bot ini. Bisa juga tempel teksnya.</li>' +
+      '<li>Bot membaca nominal dan catatan transfernya (misal <i>gap mart</i>, <i>jade mei</i>), lalu mencocokkan ke hitungan tarikan truk.</li>' +
+      '<li>Kalau pas, langsung tercatat. Kalau ada yang janggal, bot bertanya dulu lewat tombol. Catatan salah? Balas pesan bot dengan catatan yang benar.</li>' +
+      '<li>Ketik <b>/belum</b> di bot untuk melihat tarikan yang belum ada uang masuknya.</li></ol>' +
+      '<div class="small muted" style="margin-top:8px">Bot memeriksa pesan baru tiap ±1 menit.</div></div>';
+    if (t.tersambung) h += '<button class="btn danger" data-a="putusTelegram" id="btnPutusTg">Putuskan Telegram</button>';
+    return h;
+  };
 
   // ---------- armada (manajemen): semua truk per pemilik + status impor rit
   function muatArmada() {
@@ -5103,6 +5180,25 @@
     if (S.peran !== 'PEMILIK' && !F.pemilik) F.pemilik = garasiLihat.pemilik.kode;
     buka('trukForm');
   };
+  // v1.9 bot Telegram
+  A.bukaTelegram = function () {
+    TG = null;
+    buka('telegram');
+    panggil('sambungTelegram', {}, '', true).then(function (h) { TG = h; if (view === 'telegram') render(); })
+      .catch(function (e) { TG = { galat: e.message }; if (view === 'telegram') render(); });
+  };
+  A.putusTelegram = function () {
+    dialog({ judul: 'Putuskan bot Telegram?', isi: 'Bukti yang dikirim ke bot tidak dicatat lagi sampai disambungkan ulang. Catatan uang masuk yang sudah ada tetap tersimpan.',
+      ok: 'Putuskan', bahaya: true }).then(function (ya) {
+      if (!ya) return;
+      panggil('putusTelegram', {}, 'Memutus…').then(function (h) {
+        toast(h.pesan);
+        if (S.garasi && S.garasi.telegram) S.garasi.telegram.tersambung = false;
+        A.bukaTelegram();
+      }).catch(function (e) { toast(e.message, 'bad'); });
+    });
+  };
+  A.bukaBelum = function (v) { bukaBelum[v] = !bukaBelum[v]; render(); };
   A.trukSaya = function () {
     var g = S.garasi;
     if (g.truk.length === 1) { A.trukUbah(g.truk[0].nopol); return; }

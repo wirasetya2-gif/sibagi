@@ -1,5 +1,5 @@
 /* SIBAGI RPS: service worker. Tampilan disimpan supaya cepat dibuka; data selalu langsung dari server. */
-var CACHE = 'sibagi-5b948fe28a';
+var CACHE = 'sibagi-2697644431';
 var INTI = ['./', 'index.html', 'sibagi-api.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', function (e) {
