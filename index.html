@@ -2126,7 +2126,7 @@
     return INDUK[v];
   }
   var INDUK = { tagihanBaru: 'tagihan', transfer: 'slip', pabrik: 'lainnya', pabrikForm: 'lainnya', potongan: 'lainnya',
-    rekap: 'lainnya', panduan: 'lainnya', cairForm: 'cair', gantiPin: 'lainnya', impor: 'tagihan', pajakForm: 'dasbor', plot: 'lainnya', ceklis: 'lainnya' };
+    rekap: 'lainnya', panduan: 'lainnya', cairForm: 'cair', gantiPin: 'lainnya', impor: 'tagihan', pajakForm: 'dasbor', plot: 'lainnya', ceklis: 'lainnya', imporWa: 'lainnya' };
   var IKON = {
     beranda: '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/>',
     tagihan: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M10 13h6M10 17h4"/>',
@@ -3083,6 +3083,7 @@
       menu.push(['pabrik', 'Pabrik, tarif & komisi']);
       menu.push(['potongan', 'Potongan & tambahan']);
       menu.push(['rekap', 'Rekap & laporan bulanan']);
+      menu.push(['imporWa', 'Impor chat WhatsApp (laporan transfer)']);
     }
     if (S.peran === 'ADMIN' && S.ringkas.menunggu.n) menu.push(['setuju', 'Persetujuan (kalau ' + nPenyetuju() + ' berhalangan)']);
     if (S.peran === 'ADMIN') { menu.push(['plot', 'Plotingan supir']); menu.push(['ceklis', 'Ceklis bayar Bapak']); }
@@ -4523,6 +4524,7 @@
     if (v === 'slip' && view !== 'slip') tabSlip = S.ringkas.draf.n ? 'DRAF' : S.ringkas.siap.n ? 'DISETUJUI' : tabSlip;
     if (v === 'rekap' || v === 'potongan' || v === 'impor' || v === 'dasbor' || v === 'pajakForm' || v === 'imporRit') F = {};
     if (v === 'armada') ARMADA = null;
+    if (v === 'imporWa') { WA = null; WA_TEKS = ''; WA_NAMA = ''; }
     if (v === 'rawat' && view !== 'rawatForm' && S.peran === 'PEMILIK') filterRawat = { truk: '', jenis: '' };
     if (v === 'ceklis' && view !== 'ceklis') CEK = null;              // data bayar bisa berubah dari HP lain
     if (v === 'plot' && view !== 'plot' && PLOT && !PLOT.ubah) { PLOT = null; HARI_PLOT = ''; }
@@ -5988,9 +5990,151 @@
     if (tombol) { tombol.disabled = !n; tombol.textContent = n ? 'Buat ' + n + ' tagihan ' + namaBulan(F.bulan) : 'Belum ada yang dipilih'; }
     if (aktif && $(aktif)) { $(aktif).focus(); try { $(aktif).setSelectionRange(pos, pos); } catch (e) {} }
   }
+  // ================= v1.10 impor chat WhatsApp: berkas ekspor → daftar transfer → catat sebagai uang masuk pemilik
+  var WA = null, WA_TEKS = '', WA_NAMA = '';
+  /** Ekspor chat iPhone berbentuk .zip berisi _chat.txt: ambil berkas .txt terbesar di dalamnya (tanpa pustaka luar, pakai DecompressionStream bawaan browser). */
+  function bacaZipTeks(buf) {
+    var dv = new DataView(buf), u8 = new Uint8Array(buf), akhir = -1, i;
+    for (i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 65557); i--) {
+      if (dv.getUint32(i, true) === 0x06054b50) { akhir = i; break; }
+    }
+    if (akhir < 0) return Promise.reject(new Error('Berkas ZIP tidak dikenali.'));
+    var jumlah = dv.getUint16(akhir + 10, true), p = dv.getUint32(akhir + 16, true), pilih = null;
+    for (var k = 0; k < jumlah; k++) {
+      if (p + 46 > buf.byteLength || dv.getUint32(p, true) !== 0x02014b50) break;
+      var nl = dv.getUint16(p + 28, true), el = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true);
+      var nama = new TextDecoder('utf-8').decode(u8.subarray(p + 46, p + 46 + nl));
+      var e = { nama: nama, metode: dv.getUint16(p + 10, true), padat: dv.getUint32(p + 20, true), asli: dv.getUint32(p + 24, true), lokal: dv.getUint32(p + 42, true) };
+      if (/\.txt$/i.test(nama) && nama.indexOf('__MACOSX') < 0 && (!pilih || e.asli > pilih.asli)) pilih = e;
+      p += 46 + nl + el + cl;
+    }
+    if (!pilih) return Promise.reject(new Error('Tidak ada berkas .txt di dalam ZIP ini.'));
+    if (dv.getUint32(pilih.lokal, true) !== 0x04034b50) return Promise.reject(new Error('Berkas ZIP rusak.'));
+    var mulai = pilih.lokal + 30 + dv.getUint16(pilih.lokal + 26, true) + dv.getUint16(pilih.lokal + 28, true);
+    var data = u8.subarray(mulai, mulai + pilih.padat);
+    if (pilih.metode === 0) return Promise.resolve(new TextDecoder('utf-8').decode(data));
+    if (pilih.metode !== 8) return Promise.reject(new Error('Cara kompres ZIP ini belum didukung. Buka ZIP-nya di aplikasi Berkas, lalu pilih _chat.txt.'));
+    if (typeof DecompressionStream !== 'function') return Promise.reject(new Error('Browser ini belum bisa membuka ZIP. Buka ZIP-nya di aplikasi Berkas, lalu pilih _chat.txt.'));
+    return new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer().then(function (hasil) {
+      return new TextDecoder('utf-8').decode(hasil);
+    });
+  }
+  VIEWS.imporWa = function () {
+    var h = kepala('Impor chat WhatsApp', 'lainnya');
+    h += '<div class="card"><div class="muted small" style="margin-bottom:12px">Laporan transfer di grup WhatsApp dibaca dari berkas ekspor, dicek di sini, lalu dicatat sebagai uang masuk pemilik. ' +
+      'Di WhatsApp: buka grup → ⋮ (iPhone: ketuk nama grup) → <b>Ekspor chat</b> → <b>Tanpa media</b>. Hasilnya .txt (Android) atau .zip (iPhone), dua-duanya bisa dipilih di sini. Foto bukti yang tidak ada tulisannya tidak ikut terbaca.</div>' +
+      '<label class="unggah" id="labelWa"><input id="fileWa" type="file" accept=".txt,.zip,text/plain,application/zip,application/x-zip-compressed"><span class="ik"><svg viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5"/>' +
+      '<path d="M4 14v6h16v-6"/></svg></span><span id="waNamaBerkas">' + (WA_NAMA ? esc(WA_NAMA) : 'Pilih berkas ekspor (.txt / .zip)') + '</span>' +
+      '<span class="small muted" style="font-weight:600">atau tempel isinya di bawah</span></label>' +
+      '<textarea class="in" id="waTeks" rows="3" style="font-size:13px;margin-top:10px" placeholder="Tempel isi ekspor chat di sini"></textarea>' +
+      '<div class="dua"><div style="min-width:0"><label class="lb" for="waDari">Dari tanggal (boleh kosong)</label><input id="waDari" class="in" type="date" style="min-width:0;max-width:100%"></div>' +
+      '<div style="min-width:0"><label class="lb" for="waSampai">Sampai</label><input id="waSampai" class="in" type="date" style="min-width:0;max-width:100%"></div></div>' +
+      '<div id="errWa" class="err"></div><button class="btn" data-a="waBaca" id="btnWaBaca">Baca chat</button></div>' +
+      '<div id="waHasil">' + (WA ? hasilWaHtml() : '') + '</div>';
+    return h;
+  };
+  SETELAH.imporWa = function () { segarkanWa(); };
+  function labelCocokWa(x) {
+    if (x.sudah) return ['Sudah tercatat ' + x.sudah, 'blue'];
+    if (!x.kode) return ['Pilih pemilik', 'amber'];
+    if (!x.cocok) return ['Dicocokkan saat dicatat', 'gray'];
+    if (x.cocok === 'COCOK') return ['Pas', 'green'];
+    if (x.cocok === 'DUGAAN') return ['Dugaan', 'blue'];
+    if (x.cocok === 'SELISIH') return [x.selisih != null && x.selisih !== '' ? (x.selisih > 0 ? 'Lebih ' : 'Kurang ') + rpRingkas(Math.abs(x.selisih)) : 'Selisih', 'amber'];
+    if (x.cocok === 'DOBEL') return ['Tarikan sudah terisi', 'amber'];
+    return ['Belum ada tarikan', 'gray'];
+  }
+  function kartuWa(x, i) {
+    var l = labelCocokWa(x), mati = !!x.sudah;
+    return '<div class="item" id="wa-' + i + '"><div class="r1"><label style="display:flex;gap:9px;align-items:center"><input type="checkbox" data-wa-pilih="' + i +
+      '" style="width:20px;height:20px;accent-color:var(--brand-dark)"' + (x.pilih ? ' checked' : '') + (mati ? ' disabled' : '') + '><b>' + esc(tglIndo(x.tanggal)) + ' · ' + esc(x.jam) +
+      '</b></label><b>' + rp(x.nominal) + '</b></div><div class="r2"><select class="in" data-wa-pemilik="' + i + '" aria-label="Pemilik penerima"' + (mati ? ' disabled' : '') +
+      ' style="max-width:56%"><option value="">Pilih pemilik…</option>' + WA.pemilik.map(function (p) {
+        return '<option value="' + esc(p.kode) + '"' + (p.kode === x.kode ? ' selected' : '') + '>' + esc(p.nama) + '</option>';
+      }).join('') + '</select><span class="bdg ' + l[1] + '">' + esc(l[0]) + '</span></div>' +
+      '<div class="d">' + (x.catatan ? '"' + esc(x.catatan) + '" · ' : '') + 'dari ' + esc(x.pengirim) + (x.untuk && x.untuk.length && !x.sudah ? ' · untuk ' + esc(x.untuk.join(', ')) : '') + '</div>' +
+      (x.ket && x.cocok && x.cocok !== 'COCOK' && x.kode ? '<div class="small muted">' + esc(x.ket) + '</div>' : '') +
+      (x.dobel ? '<div class="note warn small" style="margin:6px 0 0">Mirip uang masuk <b>' + esc(x.dobel) + '</b> (pemilik, nominal, tanggal sama). Centang kalau ini transfer lain.</div>' : '') +
+      (x.kembar ? '<div class="note info small" style="margin:6px 0 0">Mungkin laporan ulang dari nomor ' + x.kembar + ' di daftar ini.</div>' : '') +
+      '<div class="small muted" style="margin-top:4px">“' + esc(x.teks) + '”</div></div>';
+  }
+  function hasilWaHtml() {
+    var r = WA.ringkas, h = '<div class="card" id="waRingkas"><div class="row"><h2 style="margin:0">Hasil bacaan</h2><span class="small muted">' + esc(tglIndo(r.dari)) + ' – ' + esc(tglIndo(r.sampai)) +
+      '</span></div><div class="small muted" style="margin-top:6px">' + r.pesan + ' pesan dibaca · <b>' + r.transfer + ' transfer</b> ditemukan (' + r.yakin + ' yakin)' +
+      (r.foto ? ' · ' + r.foto + ' foto tanpa tulisan tidak terbaca' : '') + '</div></div>';
+    if (!WA.item.length) return h + '<div class="card kosong">Tidak ada laporan transfer yang terbaca di rentang ini.</div>';
+    return h + WA.item.map(kartuWa).join('') + '<button class="btn" data-a="waCatat" id="btnWaCatat" style="margin-top:12px"></button>';
+  }
+  function segarkanWa() {
+    var tombol = $('btnWaCatat');
+    if (!tombol || !WA) return;
+    var pilih = WA.item.filter(function (x) { return x.pilih && !x.sudah; }), total = pilih.reduce(function (a, x) { return a + x.nominal; }, 0);
+    tombol.disabled = !pilih.length;
+    tombol.textContent = pilih.length ? 'Catat ' + pilih.length + ' uang masuk · ' + rp(total) : 'Belum ada yang dicentang';
+  }
+  A.waBaca = function () {
+    var err = $('errWa'), teks = $('waTeks').value.trim() ? $('waTeks').value : WA_TEKS;
+    err.textContent = '';
+    if (!teks.trim()) { err.textContent = 'Pilih berkas ekspor atau tempel isinya dulu.'; return; }
+    panggil('bacaWa', { teks: teks, dari: $('waDari').value, sampai: $('waSampai').value }, 'Membaca chat…').then(function (r) {
+      WA = r;
+      WA.item.forEach(function (x) { x.pilih = x.tingkat === 'YAKIN' && !x.sudah && !x.dobel && !!x.kode; });
+      $('waHasil').innerHTML = hasilWaHtml();
+      segarkanWa();
+    }).catch(function (e) { err.textContent = e.message; });
+  };
+  A.waCatat = function () {
+    var pilih = WA ? WA.item.filter(function (x) { return x.pilih && !x.sudah; }) : [];
+    if (!pilih.length) return;
+    var tanpa = pilih.filter(function (x) { return !x.kode; });
+    if (tanpa.length) { toast(tanpa.length + ' transfer yang dicentang belum dipilih pemiliknya.', 'bad'); return; }
+    var total = pilih.reduce(function (a, x) { return a + x.nominal; }, 0), belumPas = pilih.filter(function (x) { return x.cocok !== 'COCOK'; }).length;
+    dialog({ judul: 'Catat ' + pilih.length + ' uang masuk?', ok: 'Catat',
+      isi: 'Total ' + rp(total) + '.' + (belumPas ? ' ' + belumPas + ' di antaranya belum pas dengan hitungan tarikan, dicatat apa adanya.' : '') + ' Pastikan pemilik dan nominal tiap baris sudah benar.' }).then(function (ya) {
+      if (!ya) return;
+      panggil('imporWa', { item: pilih.map(function (x) {
+        return { tanggal: x.tanggal, jam: x.jam, pengirim: x.pengirim, kode: x.kode, nominal: x.nominal, catatan: x.catatan, konteks: x.konteks, teks: x.teks, seq: x.seq, tetap: !!x.dobel };
+      }) }, 'Mencatat uang masuk…').then(function (r) {
+        WA = null; WA_TEKS = ''; WA_NAMA = '';
+        render();
+        rayakan('ok', r.pesan, r.lewat.length ? r.lewat.map(function (x) { return rp(x.nominal) + ' ' + x.alasan; }).join('; ') : '');
+      }).catch(function (e) { toast(e.message, 'bad'); });
+    });
+  };
+
   document.addEventListener('change', function (e) {
     var el = e.target;
     if (el.getAttribute && el.getAttribute('data-foto')) bacaFoto(el);
+    if (el.id === 'fileWa' && el.files && el.files[0]) {
+      var berkasWa = el.files[0], pembacaWa = new FileReader(), zipWa = /\.zip$/i.test(berkasWa.name) || /zip/.test(berkasWa.type || '');
+      var pakaiTeksWa = function (teks) {
+        WA_TEKS = String(teks || '');
+        WA_NAMA = berkasWa.name;
+        $('waTeks').value = '';
+        $('waNamaBerkas').textContent = berkasWa.name;
+        A.waBaca();
+      };
+      pembacaWa.onload = function () {
+        if (!zipWa) { pakaiTeksWa(pembacaWa.result); return; }
+        bacaZipTeks(pembacaWa.result).then(pakaiTeksWa).catch(function (er) { $('errWa').textContent = er.message; });
+      };
+      pembacaWa.onerror = function () { toast('Berkas tidak bisa dibaca.', 'bad'); };
+      if (zipWa) pembacaWa.readAsArrayBuffer(berkasWa); else pembacaWa.readAsText(berkasWa);
+      el.value = '';                                        // memilih berkas yang sama lagi tetap memicu pembacaan
+    }
+    if (view === 'imporWa' && WA && el.hasAttribute) {
+      if (el.hasAttribute('data-wa-pilih')) {
+        WA.item[Number(el.getAttribute('data-wa-pilih'))].pilih = el.checked;
+        segarkanWa();
+      }
+      if (el.hasAttribute('data-wa-pemilik')) {
+        var iw = Number(el.getAttribute('data-wa-pemilik')), xw = WA.item[iw];
+        xw.kode = el.value; xw.cocok = ''; xw.untuk = []; xw.selisih = null; xw.ket = '';       // dicocokkan ulang di server saat dicatat
+        if (!xw.kode) xw.pilih = false;
+        $('wa-' + iw).outerHTML = kartuWa(xw, iw);
+        segarkanWa();
+      }
+    }
     if (el.id === 'filePdf' && el.files && el.files[0]) {
       var file = el.files[0];
       var rd = new FileReader();
